@@ -3,16 +3,23 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import os
+import secrets
 import time
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
 from fastapi import HTTPException, Request
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from services.control.store import Identity, canonical, token_hash
 
 DEPARTMENTS = {"founder_ceo": ["*"], "cfo": ["D06", "D10", "D02"], "cto": ["D05", "D04", "D08"], "coo": ["D01", "D07", "D10"], "commercial": ["D02", "D03"], "support": ["D07"]}
+GUARDIAN_DOT_ID = "service:guardian-dot"
+GUARDIAN_DOT_ROLE = "guardian_dot"
+GUARDIAN_DOT_SCOPE = "guardian_incidents"
+GUARDIAN_DOT_COOKIE = "mcs_guardian_dot"
+GUARDIAN_DOT_SESSION_SECONDS = 30 * 24 * 3600
+GUARDIAN_DOT_PATH = "/v1/guardian-incidents"
 
 
 @dataclass(frozen=True)
@@ -68,8 +75,71 @@ def validate_provider_session(identity):
         return False
 
 
+def guardian_dot_origin(request: Request) -> None:
+    origin = request.headers.get("origin")
+    matching_https = origin == "https://" + request.url.netloc
+    local_http = (
+        os.getenv("MCS_OS_ENV", "development") == "development"
+        and request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+        and origin == "http://" + request.url.netloc
+    )
+    if not (matching_https or local_http):
+        raise HTTPException(403, "Same-origin Guardian console request required")
+
+
+def create_guardian_dot_session(request: Request, token: str) -> str:
+    now = time.time()
+    with request.app.state.store.transaction() as s:
+        parent = s.get(Identity, GUARDIAN_DOT_ID, with_for_update=True)
+        if (
+            not parent or not parent.enabled or parent.kind != "service" or parent.role != GUARDIAN_DOT_ROLE
+            or parent.scopes.get(GUARDIAN_DOT_SCOPE) is not True or not parent.token_hash
+            or (parent.expires_at is not None and parent.expires_at <= now)
+            or not hmac.compare_digest(parent.token_hash, token_hash(token))
+        ):
+            raise HTTPException(401, "Guardian Dot credential expired or revoked")
+        s.execute(delete(Identity).where(Identity.parent_id == GUARDIAN_DOT_ID, Identity.expires_at <= now))
+        session = secrets.token_urlsafe(32)
+        hashed = token_hash(session)
+        s.add(Identity(identity_id="dot-session:" + hashed, role=GUARDIAN_DOT_ROLE, kind="service",
+                       token_hash=hashed, parent_id=GUARDIAN_DOT_ID,
+                       expires_at=min(parent.expires_at or float("inf"), now + GUARDIAN_DOT_SESSION_SECONDS),
+                       scopes={GUARDIAN_DOT_SCOPE: True}))
+    return session
+
+
+def revoke_guardian_dot_session(request: Request, token: str | None) -> None:
+    if token:
+        with request.app.state.store.transaction() as s:
+            s.execute(delete(Identity).where(Identity.identity_id == "dot-session:" + token_hash(token),
+                                             Identity.parent_id == GUARDIAN_DOT_ID))
+
+
+def _authenticate_guardian_dot_cookie(request: Request, token: str) -> Principal:
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        guardian_dot_origin(request)
+    with request.app.state.store.transaction() as s:
+        identity = s.get(Identity, "dot-session:" + token_hash(token))
+        parent = s.get(Identity, GUARDIAN_DOT_ID)
+        now = time.time()
+        if (
+            not identity or not identity.enabled or identity.parent_id != GUARDIAN_DOT_ID
+            or identity.expires_at is None or identity.expires_at <= now
+            or not parent or not parent.enabled or parent.role != GUARDIAN_DOT_ROLE
+            or parent.scopes.get(GUARDIAN_DOT_SCOPE) is not True
+            or (parent.expires_at is not None and parent.expires_at <= now)
+        ):
+            raise HTTPException(401, "Guardian Dot sign-in expired or revoked")
+        return Principal(parent.identity_id, identity.role, identity.kind, dict(identity.scopes))
+
+
 async def authenticate(request: Request) -> Principal:
     from apps.control_api.security import COOKIE, origin_check, resolve_session
+    path = request.url.path
+    if path == GUARDIAN_DOT_PATH or path.startswith(GUARDIAN_DOT_PATH + "/"):
+        dot_session = request.cookies.get(GUARDIAN_DOT_COOKIE)
+        if dot_session:
+            return _authenticate_guardian_dot_cookie(request, dot_session)
     sid = request.cookies.get(COOKIE)
     if sid:
         origin_check(request)
@@ -88,6 +158,8 @@ async def authenticate(request: Request) -> Principal:
         identity = s.scalar(select(Identity).where(Identity.token_hash == token_hash(bearer)))
         if not identity or not identity.enabled or (identity.expires_at is not None and identity.expires_at <= time.time()):
             raise HTTPException(401, "Session or service credential expired/revoked")
+        if identity.parent_id == GUARDIAN_DOT_ID:
+            raise HTTPException(401, "Guardian Dot browser sign-in required")
         if os.getenv("MCS_OS_ENV", "development") != "development" and identity.kind != "service":
             raise HTTPException(401, "Individual ERP sign-in required")
         if identity.parent_id:

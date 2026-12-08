@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import time
+import uuid
 import httpx
 from sqlalchemy import select
 from services.control.store import Action, Event, Record, Store, configured_store
@@ -99,11 +100,31 @@ def inspect(store, now=None, *, repair=True):
             row.status, row.lease_owner = ("outcome_unknown" if row.reconcile_only else "ready"), None
             store.audit(s, "guardian", "repair.unsent_lease_reclaimed", row.action_id)
         for name, good in checks.items():
-            row = s.get(Record, ("incident", name))
+            # Serialize Guardian inspections per check. Updates to an existing
+            # episode also take the lock used by assignment and follow-up writes.
+            row = s.get(Record, ("incident", name), with_for_update=True)
             if not good:
-                store.put(s, "incident", name, {"check": name, "status": "open", "severity": "high", "detected_at": row.body.get("detected_at", now) if row else now, "last_checked_at": now, "remediation": "Verify configuration, resume worker or reconcile provider outcome; never blindly replay ambiguous effects"})
+                # A Guardian episode is immutable in identity: recovery ends it, and a
+                # later failure starts a new occurrence with its own assignment audit.
+                occurrence = row.body.get("occurrence_id") if row and row.body.get("status") == "open" else None
+                if not occurrence:
+                    occurrence = str(uuid.uuid4())
+                body = {"check": name, "occurrence_id": occurrence, "status": "open", "severity": "high",
+                        "detected_at": row.body.get("detected_at", now) if row and row.body.get("status") == "open" else now,
+                        "last_checked_at": now,
+                        "remediation": "Verify configuration, resume worker or reconcile provider outcome; never blindly replay ambiguous effects"}
+                store.put(s, "incident", name, body)
+                episode_key = name + ":" + occurrence
+                s.get(Record, ("guardian_episode", episode_key), with_for_update=True)
+                store.put(s, "guardian_episode", episode_key, body)
             elif row and row.body.get("status") == "open":
                 row.body = {**row.body, "status": "resolved", "resolved_at": now, "rechecked": True}
+                row.updated_at = now
+                occurrence = row.body.get("occurrence_id")
+                if occurrence:
+                    episode_key = name + ":" + occurrence
+                    s.get(Record, ("guardian_episode", episode_key), with_for_update=True)
+                    store.put(s, "guardian_episode", episode_key, row.body)
         store.put(s, "heartbeat", "integration-guardian", {"at": now, "checks": checks})
     return {"status": "healthy" if all(checks.values()) else "degraded", "checks": checks, "observed_at": now}
 

@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
+from apps.control_api.dot_console import router as dot_console_router
+from apps.control_api.guardian_incidents import guardian_incident_state, register_guardian_incidents
 from contracts.actions.envelope import ActionEnvelope
 from services.control.security import DEPARTMENTS, Principal, authenticate, operator, service_event
 from services.control.store import Action, Event, Identity, Record, Store, canonical, configured_store, digest, token_hash
@@ -317,7 +319,17 @@ def create_app(store: Store | None = None):
     @app.get("/v1/incidents")
     def incidents(request: Request, principal: Principal = Depends(authenticate)):
         operator(principal)
-        return {"incidents": records(request, "incident")}
+        incidents = records(request, "incident")
+        with request.app.state.store.transaction() as s:
+            for item in incidents:
+                occurrence = item.get("occurrence_id")
+                if not occurrence:
+                    continue
+                incident_id = f"{item['record_id']}:{occurrence}"
+                assignment = s.get(Record, ("guardian_assignment", incident_id))
+                if principal.role == "founder_ceo" or (assignment and assignment.body["owner_role"] == principal.role):
+                    item.update(guardian_incident_state(s, incident_id, item))
+        return {"incidents": incidents}
 
     @app.get("/v1/briefings")
     def briefings(request: Request, principal: Principal = Depends(authenticate)):
@@ -342,6 +354,9 @@ def create_app(store: Store | None = None):
         from services.control.guardian import inspect
         result = inspect(request.app.state.store, repair=False)
         return JSONResponse(result, status_code=200 if result["status"] == "healthy" else 503)
+
+    register_guardian_incidents(app)
+    app.include_router(dot_console_router)
 
     return app
 
