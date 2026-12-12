@@ -54,18 +54,6 @@ Open `.\deploy\mcs-deploy.secrets.env` and fill in:
 
 *(Note: Passwords and tokens left blank will be **automatically generated and saved** into this file for your records).*
 
-You also have to fill in these values yourself. The runner stops before it touches the server if any is missing:
-* `MCS_ROLE_BINDINGS` — who may sign in to the OS and with which role, as one line of JSON, for example `{"owner@example.com":"founder_ceo"}`. Use each person's ERPNext User ID (usually their email); roles are founder_ceo, coo, cto, cfo, commercial and support
-* `ERPNEXT_API_KEY` and `ERPNEXT_API_SECRET` — the API key of a restricted ERPNext integration user (see section 4)
-* `ERP_COMPANY` — the company name exactly as it is written in ERPNext; Pulzz receives the same value
-* `MCS_SMTP_HOST`, `MCS_SMTP_USER`, `MCS_SMTP_PASSWORD` and `MCS_BRIEFING_TO` — the mailbox the morning briefing is sent from and the address it goes to
-
-These are generated for you when left blank and must never be changed by hand on only one side:
-* `MCS_PULZZ_SERVICE_TOKEN`, `MCS_PULZZ_RECEIPT_TOKEN`, `MCS_PULZZ_SIGNING_SECRET` — the three values Pulzz and the OS share. Pulzz receives them as `MCS_OS_SERVICE_TOKEN`, `MCS_OS_RECEIPT_TOKEN` and `MCS_OS_SIGNING_SECRET`
-* `MCS_ERP_GATEWAY_TOKEN`, `MCS_ERP_SIGNING_SECRET` — how the OS worker authenticates to the ERP gateway
-* `MCS_ERP_GATEWAY_DB_PASSWORD`, `MCS_ERP_GATEWAY_MIGRATION_PASSWORD` — the gateway journal's two database logins
-* `MCS_SESSION_ENCRYPTION_KEY` — encrypts operator sessions
-
 ### Step 2: Execute Deployment
 
 Run the PowerShell runner from your local machine:
@@ -80,19 +68,10 @@ The script will:
 2. Ensure swap is active on the host.
 3. Fetch your existing `tvinsights-coolify` Cloudflare Tunnel and append ingress rules for `os.mcsolutions.stream` and `erp.mcsolutions.stream`.
 4. Upsert DNS CNAME records in `mcsolutions.stream`.
-5. Build the ERP gateway image from a pinned MCS-ERP commit (`deploy/server/build-erp-gateway.sh`).
-6. Connect to Coolify API, create the **MCS** project, set every value the OS compose file requires, and deploy `mcs-os` and `mcs-erp`.
-7. Copy the three shared Pulzz values into the Pulzz app (`PULZZ_APP_UUID`). Pulzz is not redeployed: redeploy it yourself so it picks them up.
-8. Run the Day-1 ERPNext site initialization (`bench new-site erp.mcsolutions.stream`).
-9. Install automated daily backup crons.
-10. Validate public HTTPS health checks.
-
-On every deploy of `mcs-os`, these one-shot services run before the long-running ones start:
-* `migrate` — applies the OS schema, then provisions operator roles and the Pulzz service identity (`services.control.setup migrate` and `provision`). `control-api` waits for it to succeed.
-* `erp-gateway-db` — creates the `erp_gateway` database and its two logins in the OS Postgres. It is safe to run again and never prints the passwords.
-* `erp-gateway-migrate` — installs the gateway journal tables with the migration login. `erp-gateway` then runs with a login that can read, add and update rows but cannot delete them or change tables.
-
-The nightly backup also dumps the `erp_gateway` database.
+5. Connect to Coolify API, create the **MCS** project, and deploy `mcs-os` and `mcs-erp`.
+6. Run the Day-1 ERPNext site initialization (`bench new-site erp.mcsolutions.stream`).
+7. Install automated daily backup crons.
+8. Validate public HTTPS health checks.
 
 ---
 
@@ -119,9 +98,7 @@ Once the deployment completes:
    python bootstrap/bootstrap.py
    ```
 6. **Save Keys to MCS-OS**:
-   Put `ERPNEXT_API_KEY` and `ERPNEXT_API_SECRET` in `mcs-deploy.secrets.env`, set `ERP_COMPANY` to the company name exactly as typed in the wizard, and run `deploy-mcs.ps1` again. Editing them only in Coolify is overwritten by the next run.
-
-   On a brand-new server ERPNext does not exist yet, so these keys can't be filled in before the first run. Deploy ERPNext first (it is the `mcs-erp` app), finish steps 1 to 5, then run the full deploy.
+   Update `ERPNEXT_API_KEY` and `ERPNEXT_API_SECRET` in Coolify under the `mcs-os` environment variables.
 
 ## 5. Continuous Deployment
 
