@@ -42,6 +42,9 @@ for k in MCS_ERP_GATEWAY_DB_PASSWORD MCS_ERP_GATEWAY_MIGRATION_PASSWORD; do
 done
 jq -e 'type == "object" and length > 0' <<<"$MCS_ROLE_BINDINGS" >/dev/null 2>&1 \
   || { echo "MCS_ROLE_BINDINGS must be a JSON object naming at least one ERP user" >&2; exit 1; }
+# Same list as DEPARTMENTS in services/control/security.py: an unknown role stops the migrate step.
+jq -e 'all(.[]; IN("founder_ceo", "coo", "cto", "cfo", "commercial", "support"))' <<<"$MCS_ROLE_BINDINGS" >/dev/null \
+  || { echo "MCS_ROLE_BINDINGS uses a role that is not one of: founder_ceo coo cto cfo commercial support" >&2; exit 1; }
 : "${MCS_INVOICE_AUTO_POST_LIMIT_NGN:=0}" "${MCS_ERP_GATEWAY_COMMIT:=}" "${PULZZ_APP_UUID:=}"
 # Invoice posting stays off unless both posting settings are filled in deliberately.
 [[ -n ${MCS_ERP_POSTING_POLICY_JSON:-} ]] || MCS_ERP_POSTING_POLICY_JSON='{}'

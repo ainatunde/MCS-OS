@@ -136,7 +136,13 @@ try {
   $bindings = $cfg.MCS_ROLE_BINDINGS | ConvertFrom-Json
   if (-not $bindings -or @($bindings.PSObject.Properties).Count -eq 0) { throw "empty" }
 } catch {
-  throw "MCS_ROLE_BINDINGS must be a JSON object such as {""your.erp.username"":""coo""} (no surrounding quotes)."
+  throw "MCS_ROLE_BINDINGS must be a JSON object such as {""owner@example.com"":""founder_ceo""} (no surrounding quotes)."
+}
+# Same list as DEPARTMENTS in services/control/security.py: an unknown role stops the migrate step on the server.
+$knownRoles = @("founder_ceo", "coo", "cto", "cfo", "commercial", "support")
+$badRoles = @($bindings.PSObject.Properties | Where-Object { $knownRoles -notcontains $_.Value } | ForEach-Object { $_.Name })
+if ($badRoles.Count -gt 0) {
+  throw "MCS_ROLE_BINDINGS gives an unknown role to: $($badRoles -join ', '). Use one of: $($knownRoles -join ', ')."
 }
 
 $user = if ($cfg.VPS_SSH_USER) { $cfg.VPS_SSH_USER } else { "root" }

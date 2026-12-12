@@ -55,7 +55,7 @@ Open `.\deploy\mcs-deploy.secrets.env` and fill in:
 *(Note: Passwords and tokens left blank will be **automatically generated and saved** into this file for your records).*
 
 You also have to fill in these values yourself. The runner stops before it touches the server if any is missing:
-* `MCS_ROLE_BINDINGS` — who may sign in to the OS and with which role, as one line of JSON, for example `{"you@mcsolutions.ng":"coo"}`
+* `MCS_ROLE_BINDINGS` — who may sign in to the OS and with which role, as one line of JSON, for example `{"owner@example.com":"founder_ceo"}`. Use each person's ERPNext User ID (usually their email); roles are founder_ceo, coo, cto, cfo, commercial and support
 * `ERPNEXT_API_KEY` and `ERPNEXT_API_SECRET` — the API key of a restricted ERPNext integration user (see section 4)
 * `ERP_COMPANY` — the company name exactly as it is written in ERPNext; Pulzz receives the same value
 * `MCS_SMTP_HOST`, `MCS_SMTP_USER`, `MCS_SMTP_PASSWORD` and `MCS_BRIEFING_TO` — the mailbox the morning briefing is sent from and the address it goes to

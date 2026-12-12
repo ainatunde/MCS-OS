@@ -69,3 +69,10 @@ def test_gateway_uses_runtime_login_after_its_journal_is_installed():
     sql = services["erp-gateway-db"]["command"][0]
     assert "GRANT SELECT, INSERT, UPDATE" in sql and "DELETE" not in sql
     assert "PASSWORD %L" in sql and "\\getenv" in sql  # passwords never appear on a command line
+
+
+def test_deploy_role_check_matches_the_roles_provisioning_accepts():
+    from services.control.security import DEPARTMENTS
+    shell_roles = set(re.findall(r'"([a-z_]+)"', PROVISION.split('all(.[]; IN(', 1)[1].split("))", 1)[0]))
+    ps_roles = set(re.findall(r'"([a-z_]+)"', DEPLOY_PS1.split("$knownRoles = @(", 1)[1].split(")", 1)[0]))
+    assert shell_roles == ps_roles == set(DEPARTMENTS)
