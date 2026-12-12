@@ -18,6 +18,34 @@ source "$ENV_FILE"
 : "${GITHUB_TOKEN:?}" "${GITHUB_REPO_OS:?}" "${GITHUB_REPO_ERP:?}" "${GIT_BRANCH:=main}"
 : "${POSTGRES_PASSWORD:?}" "${DB_ROOT_PASSWORD:?}" "${ADMIN_PASSWORD:?}"
 : "${MCS_CONTROL_API_TOKEN:?}" "${MCS_WEBHOOK_SECRET:?}"
+# MCS-OS runtime settings. docker-compose.yml refuses to start without each of these, so check them here,
+# before anything on the server changes. Only names are ever printed, never values.
+REQUIRED_OS_KEYS=(
+  MCS_ROLE_BINDINGS MCS_SESSION_ENCRYPTION_KEY
+  MCS_PULZZ_SERVICE_TOKEN MCS_PULZZ_RECEIPT_TOKEN MCS_PULZZ_SIGNING_SECRET
+  MCS_ERP_GATEWAY_TOKEN MCS_ERP_SIGNING_SECRET
+  MCS_ERP_GATEWAY_DB_PASSWORD MCS_ERP_GATEWAY_MIGRATION_PASSWORD
+  ERPNEXT_API_KEY ERPNEXT_API_SECRET ERP_COMPANY
+  MCS_SMTP_HOST MCS_SMTP_PORT MCS_SMTP_USER MCS_SMTP_PASSWORD MCS_SMTP_FROM MCS_BRIEFING_TO
+)
+missing=()
+for k in "${REQUIRED_OS_KEYS[@]}"; do [[ -n ${!k:-} ]] || missing+=("$k"); done
+if (( ${#missing[@]} )); then
+  echo "Missing MCS-OS settings in the secrets file: ${missing[*]}" >&2
+  exit 1
+fi
+for k in MCS_PULZZ_SERVICE_TOKEN MCS_PULZZ_RECEIPT_TOKEN MCS_PULZZ_SIGNING_SECRET MCS_ERP_GATEWAY_TOKEN MCS_ERP_SIGNING_SECRET; do
+  v=${!k}; [[ ${#v} -ge 32 ]] || { echo "$k must be at least 32 characters" >&2; exit 1; }
+done
+for k in MCS_ERP_GATEWAY_DB_PASSWORD MCS_ERP_GATEWAY_MIGRATION_PASSWORD; do
+  [[ ${!k} =~ ^[A-Za-z0-9]{16,}$ ]] || { echo "$k must be 16 or more letters and digits (it goes inside a database URL)" >&2; exit 1; }
+done
+jq -e 'type == "object" and length > 0' <<<"$MCS_ROLE_BINDINGS" >/dev/null 2>&1 \
+  || { echo "MCS_ROLE_BINDINGS must be a JSON object naming at least one ERP user" >&2; exit 1; }
+: "${MCS_INVOICE_AUTO_POST_LIMIT_NGN:=0}" "${MCS_ERP_GATEWAY_COMMIT:=}" "${PULZZ_APP_UUID:=}"
+# Invoice posting stays off unless both posting settings are filled in deliberately.
+[[ -n ${MCS_ERP_POSTING_POLICY_JSON:-} ]] || MCS_ERP_POSTING_POLICY_JSON='{}'
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CF_API=https://api.cloudflare.com/client/v4
 COOLIFY=http://localhost:8000/api/v1
@@ -189,6 +217,14 @@ for repo in "$GITHUB_REPO_OS" "$GITHUB_REPO_ERP"; do
   fi
 done
 
+# ---------- 4b. Pinned ERP gateway image ----------
+log "Building the pinned ERP gateway image from $GITHUB_REPO_ERP"
+GW_OUT=$(GITHUB_REPO_ERP=$GITHUB_REPO_ERP GIT_BRANCH=$GIT_BRANCH bash "$SCRIPT_DIR/build-erp-gateway.sh" "$MCS_ERP_GATEWAY_COMMIT")
+MCS_ERP_GATEWAY_IMAGE=$(sed -n 's/^MCS_ERP_GATEWAY_IMAGE=//p' <<<"$GW_OUT")
+MCS_ERP_SOURCE_COMMIT=$(sed -n 's/^MCS_ERP_SOURCE_COMMIT=//p' <<<"$GW_OUT")
+[[ -n $MCS_ERP_GATEWAY_IMAGE && -n $MCS_ERP_SOURCE_COMMIT ]] || die "ERP gateway image build did not report an image"
+echo "ERP gateway image: $MCS_ERP_GATEWAY_IMAGE"
+
 # ---------- 5. Coolify Project & Stack Provisioning ----------
 log "Coolify Project setup"
 SERVER_UUID=$(co GET /servers | jq -r '(map(select(.name=="localhost")) + .)[0].uuid // empty')
@@ -222,7 +258,30 @@ ENV_OS_JSON=$(jq -nc \
   --arg cors "https://$OS_HOSTNAME,https://$ERP_HOSTNAME,https://$COMMAND_HOSTNAME" \
   --arg dbpw "$POSTGRES_PASSWORD" \
   --arg erpurl "https://$ERP_HOSTNAME" \
-  --arg osurl "https://$OS_HOSTNAME" '
+  --arg osurl "https://$OS_HOSTNAME" \
+  --arg roles "$MCS_ROLE_BINDINGS" \
+  --arg fernet "$MCS_SESSION_ENCRYPTION_KEY" \
+  --arg pz_service "$MCS_PULZZ_SERVICE_TOKEN" \
+  --arg pz_receipt "$MCS_PULZZ_RECEIPT_TOKEN" \
+  --arg pz_signing "$MCS_PULZZ_SIGNING_SECRET" \
+  --arg gw_token "$MCS_ERP_GATEWAY_TOKEN" \
+  --arg gw_signing "$MCS_ERP_SIGNING_SECRET" \
+  --arg gw_db "$MCS_ERP_GATEWAY_DB_PASSWORD" \
+  --arg gw_migrate "$MCS_ERP_GATEWAY_MIGRATION_PASSWORD" \
+  --arg gw_image "$MCS_ERP_GATEWAY_IMAGE" \
+  --arg gw_commit "$MCS_ERP_SOURCE_COMMIT" \
+  --arg erp_key "$ERPNEXT_API_KEY" \
+  --arg erp_secret "$ERPNEXT_API_SECRET" \
+  --arg company "$ERP_COMPANY" \
+  --arg smtp_host "$MCS_SMTP_HOST" \
+  --arg smtp_port "$MCS_SMTP_PORT" \
+  --arg smtp_user "$MCS_SMTP_USER" \
+  --arg smtp_password "$MCS_SMTP_PASSWORD" \
+  --arg smtp_from "$MCS_SMTP_FROM" \
+  --arg briefing_to "$MCS_BRIEFING_TO" \
+  --arg post_limit "$MCS_INVOICE_AUTO_POST_LIMIT_NGN" \
+  --arg post_policy "$MCS_ERP_POSTING_POLICY_JSON" \
+  --arg pulzz_url "https://${PULZZ_HOSTNAME:-pulzz.stream}" '
   {
     MCS_OS_ENV: $env,
     MCS_OS_AUTH_REQUIRED: "1",
@@ -237,9 +296,59 @@ ENV_OS_JSON=$(jq -nc \
     HTTP_BIND: "127.0.0.1",
     HTTP_PORT: "8090",
     FRONTEND_PORT: "3090",
-    NEXT_PUBLIC_API_URL: $osurl
+    NEXT_PUBLIC_API_URL: $osurl,
+    MCS_ROLE_BINDINGS: $roles,
+    MCS_SESSION_ENCRYPTION_KEY: $fernet,
+    PULZZ_URL: $pulzz_url,
+    MCS_PULZZ_SERVICE_TOKEN: $pz_service,
+    MCS_PULZZ_RECEIPT_TOKEN: $pz_receipt,
+    MCS_PULZZ_SIGNING_SECRET: $pz_signing,
+    MCS_ERP_GATEWAY_TOKEN: $gw_token,
+    MCS_ERP_SIGNING_SECRET: $gw_signing,
+    MCS_ERP_GATEWAY_DB_PASSWORD: $gw_db,
+    MCS_ERP_GATEWAY_MIGRATION_PASSWORD: $gw_migrate,
+    MCS_ERP_GATEWAY_IMAGE: $gw_image,
+    MCS_ERP_SOURCE_COMMIT: $gw_commit,
+    ERPNEXT_API_KEY: $erp_key,
+    ERPNEXT_API_SECRET: $erp_secret,
+    ERP_COMPANY: $company,
+    MCS_SMTP_HOST: $smtp_host,
+    MCS_SMTP_PORT: $smtp_port,
+    MCS_SMTP_USER: $smtp_user,
+    MCS_SMTP_PASSWORD: $smtp_password,
+    MCS_SMTP_FROM: $smtp_from,
+    MCS_BRIEFING_TO: $briefing_to,
+    MCS_INVOICE_AUTO_POST_LIMIT_NGN: $post_limit,
+    MCS_ERP_POSTING_POLICY_JSON: $post_policy
   } | to_entries | {data: map({key, value, is_preview:false})}')
 co PATCH "/applications/$APP_OS_UUID/envs/bulk" "$ENV_OS_JSON" >/dev/null
+
+# --- 5a-2. Pulzz side of the corporate link ---
+# Pulzz must hold the same three values under its own names. With PULZZ_APP_UUID set, write them to the
+# Pulzz application in Coolify. Pulzz is not redeployed here: its next deploy picks them up, and its migrate
+# step provisions the matching receipt identity.
+if [[ -n $PULZZ_APP_UUID ]]; then
+  log "Setting the matching corporate-link values on Pulzz ($PULZZ_APP_UUID)"
+  ENV_PULZZ_JSON=$(jq -nc \
+    --arg url "https://$OS_HOSTNAME" \
+    --arg service "$MCS_PULZZ_SERVICE_TOKEN" \
+    --arg receipt "$MCS_PULZZ_RECEIPT_TOKEN" \
+    --arg signing "$MCS_PULZZ_SIGNING_SECRET" \
+    --arg company "$ERP_COMPANY" '
+    {
+      MCS_OS_ENABLED: "true",
+      MCS_OS_URL: $url,
+      MCS_OS_SERVICE_TOKEN: $service,
+      MCS_OS_RECEIPT_TOKEN: $receipt,
+      MCS_OS_SIGNING_SECRET: $signing,
+      MCS_OS_COMPANY: $company
+    } | to_entries | {data: map({key, value, is_preview:false})}')
+  co PATCH "/applications/$PULZZ_APP_UUID/envs/bulk" "$ENV_PULZZ_JSON" >/dev/null
+  warn "Pulzz now holds the new values but runs the old ones until its next deploy."
+else
+  warn "PULZZ_APP_UUID is empty: set MCS_OS_SERVICE_TOKEN, MCS_OS_RECEIPT_TOKEN and MCS_OS_SIGNING_SECRET on Pulzz by hand"
+  warn "to the same values as MCS_PULZZ_SERVICE_TOKEN, MCS_PULZZ_RECEIPT_TOKEN and MCS_PULZZ_SIGNING_SECRET here."
+fi
 
 PATCH_OS_DOMAINS=$(jq -nc \
   --arg api "http://$OS_HOSTNAME:8000" \

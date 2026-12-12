@@ -80,11 +80,11 @@ container() {  # the one running container of a Coolify service: <service>-<app 
   printf '%s' "$names"
 }
 
-dump_postgres() {  # name, container -> $WORK/<name>.dump (custom format), verified by reading its table of contents
-  local name=$1 c=$2 out="$WORK/$1.dump" tables
+dump_postgres() {  # name, container [, database] -> $WORK/<name>.dump (custom format), verified by reading its table of contents
+  local name=$1 c=$2 db=${3:-} out="$WORK/$1.dump" tables
   STEP="dump-$name"
-  log "pg_dump from $c"
-  docker exec "$c" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > "$out.partial"
+  log "pg_dump from $c${db:+ ($db)}"
+  docker exec -e DUMP_DB="$db" "$c" sh -c 'exec pg_dump -U "$POSTGRES_USER" -d "${DUMP_DB:-$POSTGRES_DB}" --format=custom' > "$out.partial"
   docker exec -i "$c" pg_restore --list < "$out.partial" > "$WORK/$name.toc"
   tables=$(grep -c ' TABLE DATA ' "$WORK/$name.toc" || true)
   [[ $tables -gt 0 ]] || { log "dump has no table data"; return 1; }
@@ -104,6 +104,10 @@ ERP_BACKEND=$(container backend "$ERP_APP")
 
 dump_postgres pulzz "$PULZZ_DB"
 dump_postgres mcs-os "$OS_DB"
+# The ERP gateway's operation journal lives in its own database in the same Postgres; it is restored with ERP state.
+if [[ $(docker exec "$OS_DB" sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT 1 FROM pg_database WHERE datname = '"'"'erp_gateway'"'"'"') == 1 ]]; then
+  dump_postgres erp-gateway "$OS_DB" erp_gateway
+fi
 
 STEP=dump-erp
 log "bench backup --with-files from $ERP_BACKEND"

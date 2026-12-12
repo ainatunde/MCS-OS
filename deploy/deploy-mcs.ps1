@@ -52,6 +52,13 @@ function New-Secret([int]$bytes = 24) {
   ($b | ForEach-Object { $_.ToString("x2") }) -join ""
 }
 
+function New-FernetKey {
+  # Fernet key: 32 random bytes, URL-safe base64 with padding (what Fernet.generate_key() returns).
+  $b = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b)
+  [Convert]::ToBase64String($b).Replace('+', '-').Replace('/', '_')
+}
+
 function Set-EnvValue([string]$path, [string]$key, [string]$value) {
   $text = [IO.File]::ReadAllText($path)
   if ($text -match "(?m)^$key=.*$") {
@@ -94,6 +101,43 @@ if (-not $cfg.MCS_WEBHOOK_SECRET) {
   $cfg.MCS_WEBHOOK_SECRET = New-Secret 32
   Set-EnvValue $SecretsFile "MCS_WEBHOOK_SECRET" $cfg.MCS_WEBHOOK_SECRET
 }
+if (-not $cfg.MCS_SESSION_ENCRYPTION_KEY) {
+  $cfg.MCS_SESSION_ENCRYPTION_KEY = New-FernetKey
+  Set-EnvValue $SecretsFile "MCS_SESSION_ENCRYPTION_KEY" $cfg.MCS_SESSION_ENCRYPTION_KEY
+}
+# Service credentials: 64 hex characters each. The three MCS_PULZZ_* values are the shared Pulzz <-> OS link.
+foreach ($k in @("MCS_PULZZ_SERVICE_TOKEN", "MCS_PULZZ_RECEIPT_TOKEN", "MCS_PULZZ_SIGNING_SECRET",
+                 "MCS_ERP_GATEWAY_TOKEN", "MCS_ERP_SIGNING_SECRET")) {
+  if (-not $cfg[$k]) {
+    $cfg[$k] = New-Secret 32
+    Set-EnvValue $SecretsFile $k $cfg[$k]
+  }
+}
+# ERP gateway journal logins: hex only, because they are placed inside a database URL.
+foreach ($k in @("MCS_ERP_GATEWAY_DB_PASSWORD", "MCS_ERP_GATEWAY_MIGRATION_PASSWORD")) {
+  if (-not $cfg[$k]) {
+    $cfg[$k] = New-Secret 20
+    Set-EnvValue $SecretsFile $k $cfg[$k]
+  }
+}
+if (-not $cfg.ERP_COMPANY) { $cfg.ERP_COMPANY = "Multimedia Cloud Solutions Ltd." }
+if (-not $cfg.MCS_SMTP_PORT) { $cfg.MCS_SMTP_PORT = "587" }
+if (-not $cfg.MCS_SMTP_FROM) { $cfg.MCS_SMTP_FROM = "MCS Operations <erp@mcsolutions.ng>" }
+if (-not $cfg.MCS_INVOICE_AUTO_POST_LIMIT_NGN) { $cfg.MCS_INVOICE_AUTO_POST_LIMIT_NGN = "0" }
+
+# Values only the owner can supply. MCS-OS will not start without them, so stop before touching the server.
+$ownerKeys = @("MCS_ROLE_BINDINGS", "ERPNEXT_API_KEY", "ERPNEXT_API_SECRET",
+               "MCS_SMTP_HOST", "MCS_SMTP_USER", "MCS_SMTP_PASSWORD", "MCS_BRIEFING_TO")
+$missing = @($ownerKeys | Where-Object { -not $cfg[$_] })
+if ($missing.Count -gt 0) {
+  throw "Fill in these values in $SecretsFile before deploying: $($missing -join ', ')"
+}
+try {
+  $bindings = $cfg.MCS_ROLE_BINDINGS | ConvertFrom-Json
+  if (-not $bindings -or @($bindings.PSObject.Properties).Count -eq 0) { throw "empty" }
+} catch {
+  throw "MCS_ROLE_BINDINGS must be a JSON object such as {""your.erp.username"":""coo""} (no surrounding quotes)."
+}
 
 $user = if ($cfg.VPS_SSH_USER) { $cfg.VPS_SSH_USER } else { "root" }
 $port = if ($cfg.VPS_SSH_PORT) { $cfg.VPS_SSH_PORT } else { "22" }
@@ -129,13 +173,22 @@ New-Item -ItemType Directory $tmp | Out-Null
 try {
   $provisionScript = [IO.File]::ReadAllText("$here\server\provision-mcs.sh") -replace "`r`n", "`n"
   [IO.File]::WriteAllText("$tmp\provision-mcs.sh", $provisionScript, $utf8)
+  $gatewayScript = [IO.File]::ReadAllText("$here\server\build-erp-gateway.sh") -replace "`r`n", "`n"
+  [IO.File]::WriteAllText("$tmp\build-erp-gateway.sh", $gatewayScript, $utf8)
 
   $keysToExport = @(
     "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_ZONE_DOMAIN", "TUNNEL_NAME",
     "OS_HOSTNAME", "ERP_HOSTNAME", "COOLIFY_HOSTNAME", "COOLIFY_ADMIN_EMAIL",
     "COOLIFY_ADMIN_PASSWORD", "GITHUB_TOKEN", "POSTGRES_PASSWORD", "DB_ROOT_PASSWORD",
     "ADMIN_PASSWORD", "MCS_CONTROL_API_TOKEN", "MCS_WEBHOOK_SECRET",
-    "FRAPPE_WORKERS", "DB_BUFFER_POOL"
+    "FRAPPE_WORKERS", "DB_BUFFER_POOL",
+    "MCS_ROLE_BINDINGS", "MCS_SESSION_ENCRYPTION_KEY",
+    "MCS_PULZZ_SERVICE_TOKEN", "MCS_PULZZ_RECEIPT_TOKEN", "MCS_PULZZ_SIGNING_SECRET", "PULZZ_HOSTNAME", "PULZZ_APP_UUID",
+    "MCS_ERP_GATEWAY_TOKEN", "MCS_ERP_SIGNING_SECRET", "MCS_ERP_GATEWAY_DB_PASSWORD",
+    "MCS_ERP_GATEWAY_MIGRATION_PASSWORD", "MCS_ERP_GATEWAY_COMMIT",
+    "ERPNEXT_API_KEY", "ERPNEXT_API_SECRET", "ERP_COMPANY",
+    "MCS_SMTP_HOST", "MCS_SMTP_PORT", "MCS_SMTP_USER", "MCS_SMTP_PASSWORD", "MCS_SMTP_FROM", "MCS_BRIEFING_TO",
+    "MCS_INVOICE_AUTO_POST_LIMIT_NGN", "MCS_ERP_POSTING_POLICY_JSON"
   )
 
   $lines = foreach ($k in $keysToExport) {
@@ -150,7 +203,7 @@ try {
 
   Write-Host "==> Uploading files to server..." -ForegroundColor Cyan
   & scp -i $sshOpts[1] -P $port -o "UserKnownHostsFile=$knownHosts" -o BatchMode=yes `
-    "$tmp\provision-mcs.sh" "$tmp\mcs-deploy.env" "${target}:/root/"
+    "$tmp\provision-mcs.sh" "$tmp\build-erp-gateway.sh" "$tmp\mcs-deploy.env" "${target}:/root/"
   if ($LASTEXITCODE -ne 0) { throw "SCP upload failed." }
 }
 finally {
@@ -160,7 +213,7 @@ finally {
 Write-Host "==> Executing provisioning on $target..." -ForegroundColor Cyan
 $sudo = if ($user -eq "root") { "" } else { "sudo -n " }
 
-& ssh @sshOpts $target "chmod 700 /root/provision-mcs.sh; chmod 600 /root/mcs-deploy.env; ${sudo}/bin/bash /root/provision-mcs.sh /root/mcs-deploy.env; rc=`$?; shred -u /root/mcs-deploy.env 2>/dev/null || rm -f /root/mcs-deploy.env; exit `$rc"
+& ssh @sshOpts $target "chmod 700 /root/provision-mcs.sh /root/build-erp-gateway.sh; chmod 600 /root/mcs-deploy.env; ${sudo}/bin/bash /root/provision-mcs.sh /root/mcs-deploy.env; rc=`$?; shred -u /root/mcs-deploy.env 2>/dev/null || rm -f /root/mcs-deploy.env; exit `$rc"
 
 $rc = $LASTEXITCODE
 if ($rc -ne 0) {
