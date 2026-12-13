@@ -135,7 +135,9 @@ def register_sessions(app):
         if sid:
             try:
                 async with httpx.AsyncClient(timeout=10) as client:
-                    r = await client.get(erp_url() + "/api/method/logout", cookies={"sid": sid})
+                    # POST: Frappe v16 accepts only POST here (a GET is refused
+                    # with 403 and the ERP session stays open); v15 takes both.
+                    r = await client.post(erp_url() + "/api/method/logout", cookies={"sid": sid})
                     if r.status_code not in {200, 401, 403}:
                         raise HTTPException(503, "ERP sign-out could not be confirmed")
             except httpx.HTTPError:
