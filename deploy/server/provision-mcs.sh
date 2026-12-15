@@ -255,7 +255,9 @@ co PATCH "/applications/$APP_OS_UUID" "$PATCH_OS_DOMAINS" >/dev/null 2>&1 || tru
 # --- 5b. MCS-ERP Application ---
 log "Configuring MCS-ERP in Coolify"
 APP_ERP_UUID=$(co GET /applications | jq -r '.[] | select(.name=="mcs-erp") | .uuid' | head -n1)
+ERP_APP_CREATED=0
 if [[ -z $APP_ERP_UUID ]]; then
+  ERP_APP_CREATED=1
   APP_ERP_UUID=$(co POST /applications/private-deploy-key "$(jq -nc \
     --arg p "$PROJECT_UUID" --arg s "$SERVER_UUID" --arg k "$KEY_UUID" --arg r "git@github.com:$GITHUB_REPO_ERP.git" \
     --arg b "$GIT_BRANCH" --arg n "mcs-erp" \
@@ -265,14 +267,22 @@ if [[ -z $APP_ERP_UUID ]]; then
   echo "Created application mcs-erp ($APP_ERP_UUID)"
 fi
 
+# The ERPNext image version is set only when the app is created. On an
+# existing app it is left as it is in Coolify: changing it without
+# `bench migrate` (and, from v15 to v16, without the backup and runbook in
+# MCS-ERP docs/upgrade-to-v16.md) would break the site.
+ERPNEXT_VERSION_NEW=""
+[[ $ERP_APP_CREATED == 1 ]] && ERPNEXT_VERSION_NEW="${ERPNEXT_VERSION:-v16.63.0}"
+
 ENV_ERP_JSON=$(jq -nc \
   --arg site "$ERP_HOSTNAME" \
   --arg dbpw "$DB_ROOT_PASSWORD" \
   --arg adm "$ADMIN_PASSWORD" \
   --arg fw "${FRAPPE_WORKERS:-2}" \
-  --arg bp "${DB_BUFFER_POOL:-512M}" '
+  --arg bp "${DB_BUFFER_POOL:-512M}" \
+  --arg ver "$ERPNEXT_VERSION_NEW" '
+  ({ERPNEXT_VERSION: $ver} | with_entries(select(.value != ""))) +
   {
-    ERPNEXT_VERSION: "v15",
     SITE_NAME: $site,
     DB_ROOT_PASSWORD: $dbpw,
     ADMIN_PASSWORD: $adm,
