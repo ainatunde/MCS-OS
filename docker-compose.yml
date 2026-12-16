@@ -12,6 +12,7 @@ x-control-env: &control-env
   PULZZ_URL: ${PULZZ_URL:-https://pulzz.stream}
   MCS_PULZZ_SIGNING_SECRET: ${MCS_PULZZ_SIGNING_SECRET:?configure product signing key}
   MCS_PULZZ_RECEIPT_TOKEN: ${MCS_PULZZ_RECEIPT_TOKEN:?configure product receiver token}
+  MCS_PULZZ_SERVICE_TOKEN: ${MCS_PULZZ_SERVICE_TOKEN:-}   # optional; lets `setup provision` rerun in the container
   MCS_ERP_GATEWAY_URL: http://erp-gateway:8010
   MCS_ERP_GATEWAY_TOKEN: ${MCS_ERP_GATEWAY_TOKEN:?configure private gateway identity}
   MCS_ERP_SIGNING_SECRET: ${MCS_ERP_SIGNING_SECRET:?configure gateway signing key}
