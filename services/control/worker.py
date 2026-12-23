@@ -38,7 +38,7 @@ class IntegrationWorker:
         self.store = store
         self.client = client or httpx.Client(timeout=20, follow_redirects=False)
         self.owner = str(uuid.uuid4())
-        self.company = os.environ.get("ERP_COMPANY", "Multimedia Cloud Solutions Ltd.")
+        self.company = os.environ.get("ERP_COMPANY", "Multimedia Cloud Solutions Limited")
 
     def enqueue(self, s, key, kind, department, payload, event, dependency=None):
         action_id = "int-" + digest(key)[:48]
