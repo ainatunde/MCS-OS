@@ -8,7 +8,8 @@ x-control-env: &control-env
   MCS_CONTROL_API_TOKEN: ${MCS_CONTROL_API_TOKEN:-}
   SOURCE_COMMIT: ${SOURCE_COMMIT:-unknown}
   ERPNEXT_URL: ${ERPNEXT_URL:?set ERP identity URL}
-  ERP_COMPANY: ${ERP_COMPANY:-Multimedia Cloud Solutions Limited}
+  ERP_COMPANY: ${ERP_COMPANY:-Multimedia Cloud Solutions Ltd.}
+  ERP_COMPANY_ABBR: ${ERP_COMPANY_ABBR:-MCS}
   PULZZ_URL: ${PULZZ_URL:-https://pulzz.stream}
   MCS_PULZZ_SIGNING_SECRET: ${MCS_PULZZ_SIGNING_SECRET:?configure product signing key}
   MCS_PULZZ_RECEIPT_TOKEN: ${MCS_PULZZ_RECEIPT_TOKEN:?configure product receiver token}
@@ -66,7 +67,8 @@ services:
       MCS_ERP_DATABASE_URL: ${MCS_ERP_DATABASE_URL:?set limited ERP journal database URL}
       MCS_ERP_GATEWAY_TOKEN: ${MCS_ERP_GATEWAY_TOKEN}
       MCS_ERP_SIGNING_SECRET: ${MCS_ERP_SIGNING_SECRET}
-      ERP_COMPANY: ${ERP_COMPANY:-Multimedia Cloud Solutions Limited}
+      ERP_COMPANY: ${ERP_COMPANY:-Multimedia Cloud Solutions Ltd.}
+      ERP_COMPANY_ABBR: ${ERP_COMPANY_ABBR:-MCS}
       ERPNEXT_URL: ${ERPNEXT_URL}
       ERPNEXT_API_KEY: ${ERPNEXT_API_KEY:?configure restricted ERP service user}
       ERPNEXT_API_SECRET: ${ERPNEXT_API_SECRET:?configure restricted ERP service user}

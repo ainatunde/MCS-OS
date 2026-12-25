@@ -14,6 +14,7 @@ import uuid
 import httpx
 from sqlalchemy import or_, select
 
+from services.control.company import company_id, company_name, same_company
 from services.control.security import DEPARTMENTS, signed_headers, validate_provider_session
 from services.control.store import Action, Event, Identity, Record, Store, configured_store, digest
 
@@ -33,19 +34,32 @@ def auto_post_limit_minor() -> int:
 KINDS = {"plan_request": "TV-Insights Subscription", "intel_report": "TV-Insights Intelligence Report", "lead_assignment": "TV-Insights Lead Delivery", "sponsorship": "TV-Insights Sponsorship"}
 
 
+def _economic(payload):
+    return {k: v for k, v in payload.items() if k != "company"} if isinstance(payload, dict) else payload
+
+
 class IntegrationWorker:
     def __init__(self, store: Store, client=None):
         self.store = store
         self.client = client or httpx.Client(timeout=20, follow_redirects=False)
         self.owner = str(uuid.uuid4())
-        self.company = os.environ.get("ERP_COMPANY", "Multimedia Cloud Solutions Limited")
+        # The company's fixed ID, and the name sent to MCS-ERP and Pulzz (see services/control/company.py).
+        self.company_id = company_id()
+        self.company = company_name()
+
+    def in_scope(self, payload):
+        """A Pulzz event is for this company: its company ID when it carries one, otherwise its company name."""
+        if payload.get("company_id") is not None:
+            return same_company(payload.get("company_id"), self.company_id)
+        return same_company(payload.get("company", self.company), self.company_id, self.company)
 
     def enqueue(self, s, key, kind, department, payload, event, dependency=None):
         action_id = "int-" + digest(key)[:48]
         original = {"schema_version": 1, "action_id": action_id, "revision_id": "1", "action_type": kind, "department_id": department, "product_slug": "tv-insights", "company": self.company, "idempotency_key": key, "payload": payload, "canonical_payload_hash": digest(payload), "authorization_ref": "standing:pulzz-integration:v1"}
         existing = s.get(Action, action_id)
         if existing:
-            if existing.envelope["payload"] != payload:
+            # The company is scope, not economic content: a different spelling of its name is the same action.
+            if _economic(existing.envelope["payload"]) != _economic(payload):
                 raise ValueError("Economic key reused with changed financial payload; reconciliation required")
             return action_id
         row = Action(action_id=action_id, idempotency_key=key, product_slug="tv-insights", department_id=department, provider="mcs-erp", envelope=original, input_hash=digest(original), dependency_id=dependency, event_id=event.event_id, status="ready", callback_state="none")
@@ -64,7 +78,7 @@ class IntegrationWorker:
                         raise ValueError("No qualified workflow for producer/product")
                     if p.get("source_kind") not in {*KINDS, "lead", "sponsorship"} or not p.get("source_revision"):
                         raise ValueError("Versioned source identity required")
-                    if p.get("company", self.company) != self.company:
+                    if not self.in_scope(p):
                         raise ValueError("Source company scope mismatch")
                     self.store.put(s, "task", e.event_id, {"department_id": "D02" if p["source_kind"] == "lead" else "D06", "product_slug": e.product_slug, "source_kind": p["source_kind"], "source_id": p["source_id"], "source_revision": p["source_revision"], "status": "observed", "event_id": e.event_id}, e.product_slug)
                     if e.event_type == "commercial.source.withdrawn.v1":
@@ -340,7 +354,7 @@ class IntegrationWorker:
                 return False
             e = s.get(Event, ("tv-insights", row.event_id))
             p, receipt = e.envelope["payload"], row.receipt
-            body = row.callback_body or {"schema_version": 1, "receipt_id": "receipt:" + digest({"event_id": row.event_id, "provider": receipt["provider_reference"], "state": receipt["document_state"], "sequence": row.document_sequence}), "event_id": row.event_id, "product_slug": "tv-insights", "company": self.company, "source_kind": p["source_kind"], "source_id": p["source_id"], "source_revision": p["source_revision"], "provider_reference": receipt["provider_reference"], "document_state": receipt["document_state"], "operation_outcome": "applied", "occurred_at": datetime.now(timezone.utc).isoformat(), "amount_minor": receipt.get("amount_minor", 0), "currency": receipt.get("currency"), "sequence": row.document_sequence}
+            body = row.callback_body or {"schema_version": 1, "receipt_id": "receipt:" + digest({"event_id": row.event_id, "provider": receipt["provider_reference"], "state": receipt["document_state"], "sequence": row.document_sequence}), "event_id": row.event_id, "product_slug": "tv-insights", "company": self.company, "company_id": self.company_id, "source_kind": p["source_kind"], "source_id": p["source_id"], "source_revision": p["source_revision"], "provider_reference": receipt["provider_reference"], "document_state": receipt["document_state"], "operation_outcome": "applied", "occurred_at": datetime.now(timezone.utc).isoformat(), "amount_minor": receipt.get("amount_minor", 0), "currency": receipt.get("currency"), "sequence": row.document_sequence}
             row.callback_body, row.callback_state = body, "sending"
             row.lease_until, row.lease_owner = now + 90, self.owner
             action_id = row.action_id
