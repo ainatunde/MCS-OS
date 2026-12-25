@@ -188,6 +188,26 @@ def test_health_rejects_missing_schema_marker(store):
         assert c.get("/healthz").status_code==503
 
 
+def test_pulzz_events_match_the_company_by_its_id_or_any_spelling_of_its_name(store):
+    """The company's ID (ERP_COMPANY_ABBR, "MCS") or its name however "Limited" is spelled is in scope; another
+    company is not."""
+    worker=IntegrationWorker(store,httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(500))))
+    cases=[({"company":"Multimedia Cloud Solutions Ltd."},"routed"),({"company":"Multimedia Cloud Solutions Limited"},"routed"),
+           ({"company":"MULTIMEDIA CLOUD SOLUTIONS LTD"},"routed"),({"company_id":"MCS","company":"Renamed Company Limited"},"routed"),
+           ({},"routed"),({"company":"Other Media Limited"},"quarantined"),({"company_id":"OTH","company":"Multimedia Cloud Solutions Ltd."},"quarantined"),
+           ({"company_id":None,"company":"Multimedia Cloud Solutions Ltd."},"quarantined"),
+           ({"company_id":"Multimedia Cloud Solutions Ltd."},"quarantined")]
+    for n,(scope,expected) in enumerate(cases):
+        p={"source_kind":"sponsorship","source_id":n,"source_revision":"r1","external_ref":f"tvinsights:sponsorship:{n}",
+           "eligible_for_draft":True,"customer_ref":f"tvinsights:sponsor:{n}","customer":{"name":"Fixture","organisation":"Fixture"},
+           "amount_minor":12345,"currency":"NGN",**scope}
+        with store.transaction() as s:
+            s.add(Event(producer="tv-insights",event_id=f"scope-{n}",event_type="commercial.order.requested.v1",product_slug="tv-insights",content_hash=digest(p),envelope={"payload":p}))
+        assert worker.route_one()
+        with store.transaction() as s:
+            assert s.get(Event,("tv-insights",f"scope-{n}")).status==expected,(scope,expected)
+
+
 def test_crm_and_sponsorship_route_to_erp_with_product_scope(store):
     worker=IntegrationWorker(store,httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(500))))
     for kind in ("lead","sponsorship"):
@@ -357,6 +377,8 @@ def test_voided_plan_offers_draft_removal_only_on_finance_approval(store,monkeyp
     receipt=receipts[0]
     assert receipt["event_id"]=="plan-void" and receipt["source_revision"]=="r2" and receipt["document_state"]=="voided"
     assert receipt["provider_reference"]=="INV-1" and receipt["amount_minor"]==0 and receipt["sequence"]==5
+    # Pulzz matches the company on its ID; the name stays for Pulzz versions that compare it.
+    assert receipt["company_id"]=="MCS" and receipt["company"]=="Multimedia Cloud Solutions Ltd."
     with store.transaction() as s:
         void,original=void_rows(s)
         assert void.status=="settled" and void.callback_state=="delivered"

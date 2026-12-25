@@ -84,7 +84,7 @@ Once the deployment completes:
 3. **Setup Wizard**: Complete the 1-minute wizard:
    * Country: **Nigeria**
    * Currency: **NGN**
-   * Company: **Multimedia Cloud Solutions Ltd** (Abbr: **MCS**)
+   * Company: **Multimedia Cloud Solutions Limited** (Abbr: **MCS**)
 4. **Generate API Key for MCS-OS**:
    * Navigate to: **Settings > My Settings > API Access**.
    * Click **Generate Keys**.
