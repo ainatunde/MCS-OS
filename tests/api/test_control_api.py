@@ -194,7 +194,9 @@ def test_pulzz_events_match_the_company_by_its_id_or_any_spelling_of_its_name(st
     worker=IntegrationWorker(store,httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(500))))
     cases=[({"company":"Multimedia Cloud Solutions Ltd."},"routed"),({"company":"Multimedia Cloud Solutions Limited"},"routed"),
            ({"company":"MULTIMEDIA CLOUD SOLUTIONS LTD"},"routed"),({"company_id":"MCS","company":"Renamed Company Limited"},"routed"),
-           ({},"routed"),({"company":"Other Media Limited"},"quarantined"),({"company_id":"OTH","company":"Multimedia Cloud Solutions Ltd."},"quarantined")]
+           ({},"routed"),({"company":"Other Media Limited"},"quarantined"),({"company_id":"OTH","company":"Multimedia Cloud Solutions Ltd."},"quarantined"),
+           ({"company_id":None,"company":"Multimedia Cloud Solutions Ltd."},"quarantined"),
+           ({"company_id":"Multimedia Cloud Solutions Ltd."},"quarantined")]
     for n,(scope,expected) in enumerate(cases):
         p={"source_kind":"sponsorship","source_id":n,"source_revision":"r1","external_ref":f"tvinsights:sponsorship:{n}",
            "eligible_for_draft":True,"customer_ref":f"tvinsights:sponsor:{n}","customer":{"name":"Fixture","organisation":"Fixture"},

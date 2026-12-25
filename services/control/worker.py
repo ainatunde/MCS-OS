@@ -49,7 +49,7 @@ class IntegrationWorker:
 
     def in_scope(self, payload):
         """A Pulzz event is for this company: its company ID when it carries one, otherwise its company name."""
-        if payload.get("company_id") is not None:
+        if "company_id" in payload:
             return same_company(payload.get("company_id"), self.company_id)
         return same_company(payload.get("company", self.company), self.company_id, self.company)
 
